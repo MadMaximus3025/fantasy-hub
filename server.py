@@ -1383,11 +1383,23 @@ def pickup_record(league, me, today):
         for i, add in enumerate(adds):  # several adds in one move: pair them with the drops in order
             moves.append((day, add, drops[i] if i < len(drops) else None))
     ids = lambda name: league.player_map.get(name) if isinstance(league.player_map.get(name), int) else None
+    mine = my_rosters(league, me, min((m[0] for m in moves), default=today), today)
     out, skipped = [], []
     for day, add, drop in moves:
-        # his time on your team: until the day before you dropped him (games that day count for the next team), or yesterday
+        # his time on your team: until the day before you dropped him, or yesterday
         later = [d for d in dropped_on.get(add, []) if d > day]
         end = min(later) - timedelta(days=1) if later else today - timedelta(days=1)
+        # ESPN's own rosters decide when he counted: a move made after games started waits until the next day, and a
+        # player dropped after his game locked keeps that game for you
+        pid = ids(add)
+        on = [d for d in days_between(day, today - timedelta(days=1)) if d in mine and pid in mine[d]] if pid else []
+        if on:
+            cap, day = end, on[0]  # cap: the move-date guess, used only for days ESPN didn't return
+            end, nxt = day, day + timedelta(days=1)
+            while nxt < today and (nxt in on or (nxt not in mine and nxt <= cap)):
+                end, nxt = nxt, nxt + timedelta(days=1)
+        elif pid and all(d in mine for d in days_between(day, end)) and end >= day:
+            continue  # ESPN shows he never counted for you (move held, then undone)
         if end < day:
             continue  # nothing finished yet
         def games(name):
@@ -1422,6 +1434,23 @@ def pickup_record(league, me, today):
         for x in out:
             x["value"] = round(sum(z(x["add_totals"]).values()) - sum(z(x["drop_totals"]).values()), 1)
     return out, skipped
+
+
+def my_rosters(league, me, start, today):
+    """{date: ids on your roster that day} from ESPN's per-day rosters, start through yesterday; days ESPN didn't
+    return are left out (callers fall back to move dates)."""
+    out = {}
+    try:
+        for w in range(1, league.currentMatchupPeriod + 1):
+            first, last = week_dates(league, w, today)
+            last = min(last, today - timedelta(days=1))
+            if last < start or first > last:
+                continue
+            _, rosters = day_lineups(league, max(first, start), last, today, {me.team_id}, w)
+            out |= {d: set(r[me.team_id]) for d, r in rosters.items() if me.team_id in r}
+    except Exception:
+        logging.exception("Couldn't read ESPN's past rosters; grading pickups by move dates")
+    return out
 
 
 def lineup_record(league, me, today):

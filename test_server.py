@@ -648,6 +648,18 @@ server._feed.clear()
 pk2, _ = server.pickup_record(rec_league2, me, TODAY)
 server._feed.clear()
 assert pk2[0]["through"] == "2026-11-16" and not pk2[0]["still_yours"] and pk2[0]["games"] == [1, 0], pk2  # his time on your team only
+# ESPN's per-day rosters win over move dates: a move after tip-off is held to the next day, and a player dropped after
+# his game locked keeps that game for you
+real_mr = server.my_rosters
+server.my_rosters = lambda *a: {date(2026, 11, 16): {802}, date(2026, 11, 17): {801}}  # add held until Tuesday
+held, _ = server.pickup_record(rec_league, me, TODAY)
+server._feed.clear()
+assert held[0]["date"] == "2026-11-17" and held[0]["games"] == [0, 1], held  # Monday's game wasn't his for you
+server.my_rosters = lambda *a: {date(2026, 11, 16): {801}, date(2026, 11, 17): {801}}  # dropped Tue after his game locked
+kept, _ = server.pickup_record(rec_league2, me, TODAY)
+server._feed.clear()
+assert kept[0]["through"] == "2026-11-17" and kept[0]["games"] == [1, 1], kept  # Tuesday still counts as his
+server.my_rosters = real_mr
 
 # lineups: the site's start/sit rule replayed on a past day with projections from earlier games only
 YDAY = TODAY - timedelta(days=1)
