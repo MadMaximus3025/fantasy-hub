@@ -409,6 +409,14 @@ assert abs(sc["now"]["expected"] - sum(sc["now"]["prob"].values())) < 0.02  # ex
 assert {r["name"] for r in sc["roster"]} == {p.name for p in opp.roster} and all("form" in r and "games_left" in r for r in sc["roster"])
 assert server.scout() is sc  # cached
 server._scout.clear()
+# trade page: every team's roster with projections, games left (OUT skipped without a return date) and value
+server._trade.clear()
+tr = server.trade()
+assert tr["me"] == me.team_id and {t["id"] for t in tr["teams"]} == {1, 2}, tr
+rows = {r["id"]: r for t in tr["teams"] for r in t["roster"]}
+assert rows[3]["games_left"] == 0 and rows[3]["injury"] == "OUT" and rows[1]["per_game"]["PTS"] > 0, rows
+assert isinstance(rows[2]["value"], float) and server.trade() is tr  # cached
+server._trade.clear()
 # what-if: your own combo, scored like the planner; empty = the choices
 server._whatif.clear()
 w0 = server.whatif()
