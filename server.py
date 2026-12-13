@@ -1047,7 +1047,7 @@ TRADE_SECONDS = 600
 
 @app.get("/api/trade")
 def trade(refresh: bool = False):
-    """Every team's roster for the trade page: each player's projected per-game line (the site's projection), his NBA
+    """Every team's roster for the trade page: each player's per-game line (his season average), his NBA
     games left this season (OUT days skipped until his ESPN return date) and per-game 9-cat value against everyone
     rostered. The page sums them per team and scores any trade you set up."""
     hit = _trade.get("report")
@@ -1057,8 +1057,11 @@ def trade(refresh: bool = False):
     now = datetime.now()
     today = now.date()
     players = [p for t in league.teams for p in t.roster]
-    project_players(players, {}, now, game_logs(players))  # role news skipped: it rarely matters over a season
-    values = streaming.player_values({p.playerId: proj_avg(p) for p in players})
+    # season averages, not the site's recent-games projection: on 2025-26 they predicted the rest of the season 10%
+    # better and moved 3.5x less per game played (recent minutes swing the short-term projection)
+    fill_return_dates(players)
+    line = {p.playerId: {k: season_avg(p).get(k, 0) for k in streaming.KEYS} for p in players}
+    values = streaming.player_values(line)
     end = max((x["date"].date() for p in players for x in getattr(p, "schedule", {}).values()), default=today)
     left = lambda p: sum(1 for x in p.schedule.values() if x["date"] > now and not out_on(p, x["date"].date()))
 
@@ -1067,8 +1070,8 @@ def trade(refresh: bool = False):
         return {"id": p.playerId, "name": p.name, "team": p.proTeam, "pos": getattr(p, "position", ""), "slot": p.lineupSlot,
                 "injury": p.injuryStatus if p.injuryStatus not in (None, "ACTIVE", "NORMAL") else None,
                 "back": back.isoformat() if back and p.injuryStatus == "OUT" else None,
-                "per_game": {k: round(v, 3) for k, v in proj_avg(p).items()}, "games_left": left(p),
-                "value": round(values.get(p.playerId, 0), 2), "basis": p.proj_basis}
+                "per_game": {k: round(v, 3) for k, v in line[p.playerId].items()}, "games_left": left(p),
+                "value": round(values.get(p.playerId, 0), 2)}
 
     report = {"me": me.team_id, "season_end": end.isoformat(), "weeks_left": round(max(1, (end - today).days + 1) / 7, 1),
               "teams": [{"id": t.team_id, "name": t.team_name, "roster": [row(p) for p in t.roster]} for t in league.teams],
