@@ -358,7 +358,7 @@
   <h1 id="team">Loading…<small id="league"></small></h1>
   <div class="refresh">
     <button class="menu-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="pages"><svg class="i-open" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg><svg class="i-close" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg></button>
-    <nav class="nav-row" id="pages" aria-label="Pages"><a class="button" href="#today">Today</a><a class="button" href="#">Dashboard</a><a class="button" href="#planner">Planner</a><a class="button" href="#lineup">Lineup</a><a class="button" href="#streaming">Streaming</a><a class="button" href="#whatif">What if</a><a class="button" href="#scout">Scouting</a><a class="button" href="#accuracy">Track record</a><button id="refresh" class="ghost">Refresh</button><button id="theme" class="ghost" type="button"></button></nav>
+    <nav class="nav-row" id="pages" aria-label="Pages"><a class="button" href="#today">Today</a><a class="button" href="#">Dashboard</a><a class="button" href="#planner">Planner</a><a class="button" href="#lineup">Lineup</a><a class="button" href="#streaming">Streaming</a><a class="button" href="#whatif">What if</a><a class="button" href="#trade">Trade</a><a class="button" href="#scout">Scouting</a><a class="button" href="#accuracy">Track record</a><button id="refresh" class="ghost">Refresh</button><button id="theme" class="ghost" type="button"></button></nav>
     <small id="updated" aria-live="polite"></small>
   </div>
 </header>
@@ -842,6 +842,90 @@ $("#app").addEventListener("click", e => {
   if (rm) { wi.rows.splice(+rm.dataset.wiRemove, 1); return loadWhatif(); }
   if (e.target.closest("[data-wi-refresh]")) loadWhatif(true);
 });
+
+// ---- Trade page (#trade): any trade with any team, scored on the rest of the season ----
+const tr = { data: null, loading: false, error: null, team: null, give: new Set(), get: new Set() };
+
+async function loadTrade(refresh = false) {
+  tr.loading = true;
+  if (location.hash === "#trade" && lastData) render(lastData);
+  try {
+    const r = await fetch("/api/trade" + (refresh ? "?refresh=true" : ""));
+    const j = await r.json().catch(() => ({ detail: `${r.status} ${r.statusText}` }));
+    if (!r.ok) throw new Error(j.detail);
+    tr.data = j; tr.error = null;
+  } catch (e) { tr.error = e.message; }
+  tr.loading = false;
+  if (location.hash === "#trade" && lastData) render(lastData);
+}
+
+// a team's average week the rest of the season: each player's per-game line x his games left / weeks left
+// shortcut: counts every rostered player's games (no lineup-slot limit or bench); fine for comparing before vs after
+function tradeWeek(roster, weeks) {
+  const t = Object.fromEntries(KEYS.map(k => [k, 0]));
+  for (const p of roster) for (const k of KEYS) t[k] += (p.per_game[k] || 0) * p.games_left / weeks;
+  return { ...t, "FG%": t.FGA ? t.FGM / t.FGA : 0, "FT%": t.FTA ? t.FTM / t.FTA : 0 };
+}
+const tradeRanks = (weeks, c) => { const v = weeks.map(w => w[c]); return v.map(x => 1 + v.filter(y => c === "TO" ? y < x - 1e-9 : y > x + 1e-9).length); };
+
+function tradeView() {
+  const d = tr.data;
+  if (!d) {
+    if (!tr.loading && !tr.error) loadTrade();
+    return `<section class="card wide">${tr.error ? `<p class="error">Could not load: ${esc(tr.error)}</p>` : '<p class="muted">Loading every roster and projection (up to a minute the first time)…</p>'}</section>`;
+  }
+  const mine = d.teams.find(t => t.id === d.me), others = d.teams.filter(t => t.id !== d.me);
+  const them = others.find(t => t.id === tr.team);
+  const sign = (v, dp = 1) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(dp);
+  const ros = p => p.value * p.games_left;  // rest-of-season value: per-game 9-cat value x games left
+  const prow = (p, set) => `<label class="drop" style="cursor:pointer">
+      <input type="checkbox" data-tr="${set}" value="${p.id}"${tr[set].has(p.id) ? " checked" : ""}>
+      <span><b>${esc(p.name)}</b>${p.injury ? ` <span class="inj">${esc(p.injury.replace("_", " "))}${p.back ? ` · back ${gameDay(p.back)}` : ""}</span>` : ""}
+      <small>${esc(p.team)} · ${esc(p.pos || "")} · value ${sign(p.value)}/game · ${p.games_left} games left · ${(p.per_game.PTS || 0).toFixed(1)} pts, ${(p.per_game.REB || 0).toFixed(1)} reb, ${(p.per_game.AST || 0).toFixed(1)} ast</small></span></label>`;
+  const byVal = r => [...r].sort((a, b) => ros(b) - ros(a));
+  const picker = `<section class="card wide"><h2>Trade analyzer <small>rest of season · ${d.weeks_left} weeks left</small></h2>
+    <div class="acq"><label for="tr-team"><b>Trade with</b></label> <select id="tr-team" data-tr-team><option value="">pick a team</option>
+      ${others.map(t => `<option value="${t.id}"${t.id === tr.team ? " selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
+      <button class="ghost" data-tr-refresh type="button">Reload from ESPN</button> <span class="muted" aria-live="polite">${tr.loading ? "Loading…" : ""}</span></div>
+    ${tr.error ? `<p class="error">${esc(tr.error)}</p>` : ""}</section>
+    <section class="card"><h2>You send <small>${esc(mine.name)}</small></h2>${byVal(mine.roster).map(p => prow(p, "give")).join("")}</section>
+    <section class="card"><h2>You get <small>${them ? esc(them.name) : "pick a team"}</small></h2>${them ? byVal(them.roster).map(p => prow(p, "get")).join("") : ""}</section>`;
+  if (!them || (!tr.give.size && !tr.get.size)) return picker + `<section class="card wide"><p class="muted">Pick a team, then tick the players each side sends.</p></section>`;
+  const give = mine.roster.filter(p => tr.give.has(p.id)), get = them.roster.filter(p => tr.get.has(p.id));
+  const after = t => t.id === d.me ? [...t.roster.filter(p => !tr.give.has(p.id)), ...get] : t.id === them.id ? [...t.roster.filter(p => !tr.get.has(p.id)), ...give] : t.roster;
+  const wk = d.teams.map(t => tradeWeek(t.roster, d.weeks_left)), wk2 = d.teams.map(t => tradeWeek(after(t), d.weeks_left));
+  const iMe = d.teams.indexOf(mine), iThem = d.teams.indexOf(them);
+  const sum = (xs, f) => xs.reduce((a, p) => a + f(p), 0);
+  const meGain = sum(get, ros) - sum(give, ros), themGain = -meGain;
+  const pgGain = sum(get, p => p.value) - sum(give, p => p.value);
+  const good = (c, v) => Math.abs(v) < 1e-9 ? "" : (c === "TO" ? v < 0 : v > 0) ? "pos" : "neg";
+  let up = 0, down = 0;
+  const rows = CATS9.map(c => {
+    const r0 = tradeRanks(wk, c), r1 = tradeRanks(wk2, c), net = wk2[iMe][c] - wk[iMe][c], pct = c.endsWith("%");
+    up += r1[iMe] < r0[iMe]; down += r1[iMe] > r0[iMe];
+    const rk = (a, b) => a === b ? `${a}` : `${a} → <b class="${b < a ? "pos" : "neg"}">${b}</b>`;
+    return `<tr><th scope="row">${c}</th><td>${fmt(c, wk[iMe][c])}</td><td><b>${fmt(c, wk2[iMe][c])}</b></td>
+      <td class="diff ${good(c, net)}">${pct ? (net >= 0 ? "+" : "−") + Math.abs(net).toFixed(3).replace(/^0/, "") : sign(net)}</td>
+      <td>${rk(r0[iMe], r1[iMe])}</td><td>${rk(r0[iThem], r1[iThem])}</td></tr>`;
+  }).join("");
+  const n = d.teams.length, spots = get.length - give.length;
+  const verdict = Math.abs(meGain) < 2 ? "<b>About even</b>" : meGain > 0 ? `<b class="pos">You win this trade</b>` : `<b class="neg">${esc(them.name)} wins this trade</b>`;
+  const out = `<section class="card wide"><h2>Verdict</h2>
+    <p>${verdict}: rest-of-season value ${sign(meGain)} for you, ${sign(themGain)} for them (per-game value × games left). Per game: ${sign(pgGain, 2)}.</p>
+    <p>Category ranks in the league (out of ${n}): ${up} better, ${down} worse for you.${spots > 0 ? ` You get ${spots} more player${spots > 1 ? "s" : ""} than you send: drop ${spots} to make room (not counted above).` : spots < 0 ? ` You send ${-spots} more than you get: ${-spots} open roster spot${spots < -1 ? "s" : ""} to stream with.` : ""}</p>
+    <ul>${give.map(p => `<li>Send <b>${esc(p.name)}</b>: ${sign(p.value)}/game × ${p.games_left} games = ${sign(ros(p))}</li>`).join("")}
+      ${get.map(p => `<li>Get <b>${esc(p.name)}</b>: ${sign(p.value)}/game × ${p.games_left} games = ${sign(ros(p))}</li>`).join("")}</ul>
+    <div class="h2h-scroll"><table><thead><tr><th scope="col">Cat</th><th scope="col">Your week now</th><th scope="col">After trade</th><th scope="col">Net</th><th scope="col">Your rank</th><th scope="col">${esc(them.name)} rank</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="muted">An average week for the rest of the season: each rostered player's projected per-game line (the site's projection: recent games blended with the season) × his NBA games left ÷ weeks left. Injured players count from their ESPN return date (OUT with no date: no games). Lineup limits and bench aren't modeled. Value = 9-category z-score per game against every rostered player; TO counts negative. Rank 1 = best in the league.</p></section>`;
+  return picker + out;
+}
+
+$("#app").addEventListener("change", e => {
+  if (e.target.closest("[data-tr-team]")) { tr.team = +e.target.value || null; tr.get.clear(); return render(lastData); }
+  const box = e.target.closest("[data-tr]");
+  if (box) { tr[box.dataset.tr][box.checked ? "add" : "delete"](+box.value); render(lastData); }
+});
+$("#app").addEventListener("click", e => { if (e.target.closest("[data-tr-refresh]")) loadTrade(true); });
 
 // Shows where the adds-left number came from, so a wrong count can be traced
 function acqDetails(a, w) {
@@ -1456,10 +1540,10 @@ let lastData = null;
 
 function render(d) {
   lastData = d;
-  const page = ["#today", "#planner", "#lineup", "#streaming", "#whatif", "#scout", "#accuracy"].includes(location.hash) ? location.hash : "#";
+  const page = ["#today", "#planner", "#lineup", "#streaming", "#whatif", "#trade", "#scout", "#accuracy"].includes(location.hash) ? location.hash : "#";
   $("#app").classList.toggle("planner", page !== "#");
   document.querySelectorAll(".nav-row a").forEach(a => a.getAttribute("href") === page ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
-  $("#app").innerHTML = page === "#today" ? todayView(d) : page === "#planner" ? plannerView(d) : page === "#lineup" ? lineupView(d) : page === "#scout" ? scoutView(d) : page === "#streaming" ? streamView() : page === "#whatif" ? whatifView() : page === "#accuracy" ? accuracyView()
+  $("#app").innerHTML = page === "#today" ? todayView(d) : page === "#planner" ? plannerView(d) : page === "#lineup" ? lineupView(d) : page === "#scout" ? scoutView(d) : page === "#streaming" ? streamView() : page === "#whatif" ? whatifView() : page === "#trade" ? tradeView() : page === "#accuracy" ? accuracyView()
     : matchupCard(d) + rosterCard(d);
 }
 window.addEventListener("hashchange", () => { closeH2H(); if (lastData) render(lastData); });
